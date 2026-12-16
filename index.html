@@ -3,99 +3,132 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>YOLOv8 Pose — WebGPU optimized</title>
+  <title>YOLOv8 Pose — Multi-Pose Detector</title>
   <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+
+  <link rel="preload" href="salute.mp4" as="video" type="video/mp4">
+  <link rel="preload" href="gangnam.mp4" as="video" type="video/mp4">
+  <link rel="preload" href="custom.mp4" as="video" type="video/mp4">
+
   <style>
     :root { color-scheme: dark; font-family: system-ui, Arial, sans-serif; }
-    body { margin: 0; padding: 24px; background: #171717; color: #f5f5f5; }
-    main { max-width: 900px; margin: auto; }
-    h1 { margin: 0 0 18px; }
-    #status { padding: 14px 16px; margin: 16px 0; border-radius: 8px; background: #292929; line-height: 1.45; }
-    #status.error { color: #ff7777; }
-    #status.ok { color: #9ce6a5; }
-    .stage { position: relative; width: 100%; max-width: 800px; background: #080808; border: 1px solid #444; border-radius: 10px; overflow: hidden; }
+    body { margin: 0; padding: 24px; background: #171717; color: #f5f5f5; display: flex; flex-direction: column; align-items: center; }
+    main { width: 100%; max-width: 800px; text-align: center; }
+    h1 { margin: 0 0 18px; font-size: 22px; }
+    
+    .controls { margin-bottom: 16px; }
+    button {
+      border: 0; border-radius: 7px; padding: 12px 24px; background: #3478f6; color: white;
+      cursor: pointer; font-size: 16px; font-weight: 600; transition: background 0.2s;
+    }
+    button:hover { background: #2563eb; }
+    button:disabled { opacity: .5; cursor: wait; }
+    
+    .stage { position: relative; width: 100%; background: #080808; border: 1px solid #444; border-radius: 10px; overflow: hidden; }
     video { display: none; }
     canvas { display: block; width: 100%; height: auto; }
-    .stats { margin-top: 12px; color: #c9c9c9; font-size: 14px; display: flex; flex-wrap: wrap; gap: 10px 18px; }
-    button { border: 0; border-radius: 7px; padding: 10px 15px; background: #3478f6; color: white; cursor: pointer; font-size: 15px; }
-    button:disabled { opacity: .5; cursor: wait; }
-    .note { color: #aaa; font-size: 13px; line-height: 1.5; }
+    
+    #popupWindow {
+      display: none;
+      position: fixed;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      width: 400px; max-width: 90vw;
+      background: #000;
+      border: 2px solid #3478f6;
+      border-radius: 12px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.8);
+      z-index: 9999;
+      overflow: hidden;
+      animation: popIn 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    }
+    @keyframes popIn {
+      from { opacity: 0; transform: translate(-50%, -50%) scale(0.8); }
+      to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+    }
+    #popupVideo { width: 100%; height: auto; display: block; }
+    .popup-header {
+      background: #3478f6; color: white; padding: 12px 15px;
+      font-weight: bold; font-size: 18px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    #closePopup {
+      background: rgba(255,255,255,0.2); border: none; color: white;
+      width: 32px; height: 32px; border-radius: 50%; cursor: pointer;
+      font-size: 20px; display: flex; align-items: center; justify-content: center; padding: 0;
+    }
+    #closePopup:hover { background: rgba(255,255,255,0.4); }
+    
+    #backdrop {
+      display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+      background: rgba(0, 0, 0, 0.75); z-index: 9998; backdrop-filter: blur(4px);
+    }
+    #status { margin-top: 16px; color: #aaa; font-size: 14px; }
+    #status.error { color: #ff7777; }
+    #status.ok { color: #9ce6a5; }
   </style>
 </head>
 <body>
+
 <main>
-  <h1>🎭 Pose Estimation — WebGPU</h1>
-  <div id="status">Подготовка ONNX Runtime WebGPU…</div>
-  <button id="startButton" disabled>Запустить камеру</button>
-  <div class="stage" style="margin-top:16px">
+  <h1>YOLOv8 Pose: Multi-Pose Detector</h1>
+  <div class="controls">
+    <button id="startBtn" disabled>📷 Запустить камеру</button>
+  </div>
+
+  <div class="stage">
     <video id="video" autoplay playsinline muted></video>
     <canvas id="canvas" width="640" height="480"></canvas>
   </div>
-  <div class="stats">
-    <span>FPS инференса: <b id="fps">0</b></span>
-    <span>Подготовка: <b id="preprocessTime">—</b> мс</span>
-    <span>Модель: <b id="inferenceTime">—</b> мс</span>
-    <span>Постобработка + рисование: <b id="postTime">—</b> мс</span>
-    <span>EP: <b id="backend">—</b></span>
-    <span>Вход: <b id="inputSizeLabel">320×320</b></span>
-  </div>
-  <p class="note">
-    Требуется localhost или HTTPS и браузер с WebGPU. Размер входа здесь установлен на 320×320
-    и должен совпадать с размером, использованным при экспорте ONNX. CPU-провайдер намеренно не подключён.
-    Надпись WebGPU указывает запрошенный execution provider; она не гарантирует, что каждый оператор
-    модели выполняется на GPU.
-  </p>
+  <div id="status">Инициализация WebGPU и загрузка модели…</div>
 </main>
+
+<div id="backdrop"></div>
+
+<div id="popupWindow">
+  <div class="popup-header">
+    <span id="popupTitle">ПОЗА ОБНАРУЖЕНА!</span>
+    <button id="closePopup">×</button>
+  </div>
+  <video id="popupVideo" loop autoplay playsinline></video>
+</div>
+
 <script>
 'use strict';
 
 const MODEL_PATH = './yolov8n-pose.onnx';
-// Должно совпадать с IMAGE_SIZE в export_yolo_to_onnx.py.
 const INPUT_SIZE = 320;
-const TARGET_FPS = 30;
-const FRAME_INTERVAL = 1000 / TARGET_FPS;
-const CONFIDENCE_THRESHOLD = 0.35;
-const KEYPOINT_THRESHOLD = 0.35;
+const CONFIDENCE_THRESHOLD = 0.50;
+const KEYPOINT_THRESHOLD = 0.50;
 const NMS_IOU_THRESHOLD = 0.45;
-const MAX_DETECTIONS = 20;
+const MAX_DETECTIONS = 3;
 const PLANE_SIZE = INPUT_SIZE * INPUT_SIZE;
 
 const video = document.getElementById('video');
 const canvas = document.getElementById('canvas');
-const ctx = canvas.getContext('2d');
+const ctx = canvas.getContext('2d', { alpha: false });
 const statusEl = document.getElementById('status');
-const startButton = document.getElementById('startButton');
-const fpsEl = document.getElementById('fps');
-const backendEl = document.getElementById('backend');
-const preprocessTimeEl = document.getElementById('preprocessTime');
-const inferenceTimeEl = document.getElementById('inferenceTime');
-const postTimeEl = document.getElementById('postTime');
+const startBtn = document.getElementById('startBtn');
 
-theCanvasSetup();
-function theCanvasSetup() {
-  // Отключаем alpha для более простой и потенциально быстрой отрисовки.
-  // Если браузер не поддерживает настройку, он просто её проигнорирует.
-}
+const popupWindow = document.getElementById('popupWindow');
+const popupVideo = document.getElementById('popupVideo');
+const popupTitle = document.getElementById('popupTitle');
+const closePopupBtn = document.getElementById('closePopup');
+const backdrop = document.getElementById('backdrop');
 
 const inputCanvas = document.createElement('canvas');
 inputCanvas.width = INPUT_SIZE;
 inputCanvas.height = INPUT_SIZE;
 const inputCtx = inputCanvas.getContext('2d', { willReadFrequently: true, alpha: false });
-if (!inputCtx) throw new Error('Не удалось создать 2D-контекст для подготовки изображения.');
 
-// Память выделяется один раз и переиспользуется для каждого кадра.
 const inputData = new Float32Array(3 * PLANE_SIZE);
 let inputTensor = null;
-
 let session = null;
 let stream = null;
 let running = false;
-let frameCounter = 0;
-let fpsTimestamp = performance.now();
-let lastInferenceStart = 0;
 let frameScale = 1;
-let padX = 0;
-let padY = 0;
+let padX = 0, padY = 0;
+let popupActive = false;
 
 const SKELETON = [
   [5, 6], [5, 7], [7, 9], [6, 8], [8, 10],
@@ -104,15 +137,84 @@ const SKELETON = [
   [0, 5], [0, 6]
 ];
 
+const POSE_CONFIG = {
+  salute: { 
+    title: 'ОТДАЁШЬ ЧЕСТЬ!', 
+    video: 'salute.mp4', 
+    color: '#ffd700'
+  },
+  gangnam: { 
+    title: 'GANGNAM STYLE!', 
+    video: 'gangnam.mp4', 
+    color: '#ff3366'
+  },
+  custom: { 
+    title: 'ОТДАЁШЬ ЧЕСТЬ!', 
+    video: 'custom.mp4', 
+    color: '#ffd700'
+  }
+};
+
 function setStatus(message, kind = '') {
   statusEl.textContent = message;
   statusEl.className = kind;
 }
 
+function detectPose(kps) {
+  const nose = kps[0];
+  const lEar = kps[3], rEar = kps[4];
+  const lShldr = kps[5], rShldr = kps[6];
+  const lElbow = kps[7], rElbow = kps[8];
+  const lWrist = kps[9], rWrist = kps[10];
+  const lHip = kps[11], rHip = kps[12];
+
+  const minScore = 0.55;
+  
+  if (nose.score < minScore) return null;
+  if (lShldr.score < minScore || rShldr.score < minScore) return null;
+
+  // 1. ЧЕСТЬ: Левое запястье ВЫШЕ плеча, на уровне левого уха по Y ±10px, правее уха на 0-50px
+  const leftSalute = 
+      lWrist.score > minScore &&
+      lEar.score > minScore &&
+      lWrist.y < lShldr.y - 20 &&        // КЛЮЧЕВОЕ: Запястье ЗНАЧИТЕЛЬНО ВЫШЕ плеча (не на груди!)
+      lWrist.y > lEar.y - 10 &&          // Не выше уха на 10px
+      lWrist.y < lEar.y + 10 &&          // Не ниже уха на 10px
+      lWrist.x > lEar.x &&               // Правее левого уха
+      lWrist.x < lEar.x + 50;            // Но не более чем на 50px
+  
+  if (leftSalute) return 'salute';
+
+  // 2. GANGNAM STYLE: Оба запястья близко друг к другу по X и на уровне бёдер
+  const bothWristsVisible = lWrist.score > minScore && rWrist.score > minScore;
+  const bothElbowsVisible = lElbow.score > minScore && rElbow.score > minScore;
+  
+  if (bothWristsVisible && bothElbowsVisible) {
+    const wristsClose = Math.abs(lWrist.x - rWrist.x) < 60;
+    const hipLevelY = (lHip.y + rHip.y) / 2;
+    const atHipLevel = Math.abs(lWrist.y - hipLevelY) < 40 && 
+                       Math.abs(rWrist.y - hipLevelY) < 40;
+    
+    if (wristsClose && atHipLevel) return 'gangnam';
+  }
+
+  // 3. CUSTOM: ПРАВОЕ запястье на уровне ключиц, ЛЕВОЕ выше глаз
+  // 3. CUSTOM (ЗЕРКАЛЬНАЯ): ЛЕВОЕ запястье на уровне ключиц, ПРАВОЕ выше глаз
+const leftAtCollarbone = lWrist.score > minScore && 
+                         Math.abs(lWrist.y - lShldr.y) < 40 &&  // Левое запястье на уровне левого плеча
+                         lWrist.x > lShldr.x - 50 &&            // Не слишком далеко влево
+                         lWrist.x < lShldr.x + 50;              // Не слишком далеко вправо
+
+const rightAboveEyes = rWrist.score > minScore && 
+                       rWrist.y < nose.y;                       // Правое запястье выше носа
+
+if (leftAtCollarbone && rightAboveEyes) return 'custom';
+}
+
 function letterboxFrame() {
   const w = video.videoWidth;
   const h = video.videoHeight;
-  if (!w || !h) throw new Error('Камера ещё не передала кадр.');
+  if (!w || !h) return null;
 
   frameScale = Math.min(INPUT_SIZE / w, INPUT_SIZE / h);
   const resizedW = Math.max(1, Math.round(w * frameScale));
@@ -147,49 +249,25 @@ function intersectionOverUnion(a, b) {
 function decodePose(outputTensor) {
   const dims = outputTensor.dims;
   const data = outputTensor.data;
-  if (dims.length !== 3 || dims[0] !== 1) {
-    throw new Error(`Неожиданная форма output0: [${dims.join(', ')}]`);
-  }
-
-  // YOLOv8-Pose: 4 координаты box + 1 confidence + 17*(x,y,confidence).
   let channels, count, channelMajor;
-  if (dims[1] === 56) {
-    channels = dims[1]; count = dims[2]; channelMajor = true;
-  } else if (dims[2] === 56) {
-    channels = dims[2]; count = dims[1]; channelMajor = false;
-  } else {
-    throw new Error(`Ожидалось 56 каналов YOLOv8-Pose, получено [${dims.join(', ')}]`);
-  }
-  const at = channelMajor
-    ? (c, n) => data[c * count + n]
-    : (c, n) => data[n * channels + c];
+  
+  if (dims[1] === 56) { channels = dims[1]; count = dims[2]; channelMajor = true; } 
+  else if (dims[2] === 56) { channels = dims[2]; count = dims[1]; channelMajor = false; } 
+  else { return []; }
+
+  const at = channelMajor ? (c, n) => data[c * count + n] : (c, n) => data[n * channels + c];
 
   const candidates = [];
   for (let n = 0; n < count; n++) {
     const score = at(4, n);
     if (!Number.isFinite(score) || score < CONFIDENCE_THRESHOLD) continue;
 
-    const cx = at(0, n);
-    const cy = at(1, n);
-    const bw = at(2, n);
-    const bh = at(3, n);
     const keypoints = new Array(17);
     for (let k = 0; k < 17; k++) {
       const base = 5 + k * 3;
-      keypoints[k] = {
-        x: at(base, n),
-        y: at(base + 1, n),
-        score: at(base + 2, n)
-      };
+      keypoints[k] = { x: at(base, n), y: at(base + 1, n), score: at(base + 2, n) };
     }
-    candidates.push({
-      score,
-      x1: cx - bw / 2,
-      y1: cy - bh / 2,
-      x2: cx + bw / 2,
-      y2: cy + bh / 2,
-      keypoints
-    });
+    candidates.push({ score, keypoints });
   }
 
   candidates.sort((a, b) => b.score - a.score);
@@ -197,10 +275,7 @@ function decodePose(outputTensor) {
   for (const candidate of candidates) {
     let overlaps = false;
     for (let i = 0; i < kept.length; i++) {
-      if (intersectionOverUnion(candidate, kept[i]) >= NMS_IOU_THRESHOLD) {
-        overlaps = true;
-        break;
-      }
+      if (intersectionOverUnion(candidate, kept[i]) >= NMS_IOU_THRESHOLD) { overlaps = true; break; }
     }
     if (!overlaps) {
       kept.push(candidate);
@@ -212,25 +287,36 @@ function decodePose(outputTensor) {
 
 function drawDetections(detections) {
   ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  ctx.lineWidth = Math.max(2, canvas.width / 320);
-  ctx.strokeStyle = '#35e0a1';
-  ctx.fillStyle = '#ff4b5c';
-  const radius = Math.max(3, canvas.width / 180);
+  
+  let detectedPoseType = null;
 
   for (const det of detections) {
+    const poseType = detectPose(det.keypoints);
+    if (poseType && !detectedPoseType) {
+      detectedPoseType = poseType;
+    }
+
+    ctx.lineWidth = Math.max(2, canvas.width / 320);
+    ctx.strokeStyle = detectedPoseType ? POSE_CONFIG[detectedPoseType].color : '#00ff88';
+    ctx.fillStyle = '#ffffff';
+    const radius = Math.max(3, canvas.width / 180);
+
     for (const [a, b] of SKELETON) {
       const pa = det.keypoints[a];
       const pb = det.keypoints[b];
       if (pa.score < KEYPOINT_THRESHOLD || pb.score < KEYPOINT_THRESHOLD) continue;
+      
       const x1 = (pa.x - padX) / frameScale;
       const y1 = (pa.y - padY) / frameScale;
       const x2 = (pb.x - padX) / frameScale;
       const y2 = (pb.y - padY) / frameScale;
+      
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
       ctx.stroke();
     }
+    
     for (const kp of det.keypoints) {
       if (kp.score < KEYPOINT_THRESHOLD) continue;
       const x = (kp.x - padX) / frameScale;
@@ -240,116 +326,101 @@ function drawDetections(detections) {
       ctx.fill();
     }
   }
+
+  if (detectedPoseType && !popupActive) {
+    popupActive = true;
+    const config = POSE_CONFIG[detectedPoseType];
+    
+    popupTitle.textContent = config.title;
+    popupWindow.style.borderColor = config.color;
+    document.querySelector('.popup-header').style.background = config.color;
+    
+    popupVideo.src = config.video;
+    popupWindow.style.display = 'block';
+    backdrop.style.display = 'block';
+    
+    popupVideo.play().catch(e => console.log("Autoplay видео может быть заблокирован:", e));
+  }
 }
 
 async function processFrame() {
   if (!running) return;
 
-  const now = performance.now();
-  if (now - lastInferenceStart < FRAME_INTERVAL) {
-    requestAnimationFrame(processFrame);
-    return;
-  }
-  lastInferenceStart = now;
-
   try {
-    const preprocessStart = performance.now();
     const tensor = letterboxFrame();
-    const preprocessMs = performance.now() - preprocessStart;
+    if (!tensor) {
+      requestAnimationFrame(processFrame);
+      return;
+    }
 
-    const inferenceStart = performance.now();
     const results = await session.run({ [session.inputNames[0]]: tensor });
-    const inferenceMs = performance.now() - inferenceStart;
-
-    const postStart = performance.now();
     const detections = decodePose(results[session.outputNames[0]]);
     drawDetections(detections);
-    const postMs = performance.now() - postStart;
-
-    preprocessTimeEl.textContent = preprocessMs.toFixed(1);
-    inferenceTimeEl.textContent = inferenceMs.toFixed(1);
-    postTimeEl.textContent = postMs.toFixed(1);
-
-    frameCounter++;
-    const fpsNow = performance.now();
-    if (fpsNow - fpsTimestamp >= 1000) {
-      fpsEl.textContent = String(Math.round(frameCounter * 1000 / (fpsNow - fpsTimestamp)));
-      frameCounter = 0;
-      fpsTimestamp = fpsNow;
-    }
   } catch (error) {
-    running = false;
-    setStatus(`Ошибка обработки: ${error.message}`, 'error');
-    console.error(error);
-    startButton.disabled = false;
-    return;
+    console.error("Ошибка кадра:", error);
   }
 
   if (running) requestAnimationFrame(processFrame);
 }
 
-async function initialize() {
+closePopupBtn.addEventListener('click', () => {
+  popupWindow.style.display = 'none';
+  backdrop.style.display = 'none';
+  popupVideo.pause();
+  popupVideo.src = "";
+  popupActive = false;
+});
+
+async function startWebcam() {
+  startBtn.disabled = true;
   try {
-    if (!window.ort?.InferenceSession) {
-      throw new Error('ONNX Runtime WebGPU не загрузился. Проверьте подключение к CDN.');
-    }
-    if (!navigator.gpu) {
-      throw new Error('Этот браузер не предоставляет WebGPU. Используйте актуальный Chrome или Edge с поддержкой WebGPU.');
-    }
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
+    });
+    video.srcObject = stream;
+    
+    await new Promise(resolve => { video.onloadedmetadata = resolve; });
+    await video.play();
 
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-    if (!adapter) throw new Error('WebGPU не смог получить GPU-адаптер. Проверьте браузер и драйвер.');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    
+    running = true;
+    setStatus('Камера активна!', 'ok');
+    requestAnimationFrame(processFrame);
+  } catch (error) {
+    setStatus(`Ошибка камеры: ${error.message}`, 'error');
+    startBtn.disabled = false;
+  }
+}
 
-    ort.env.logLevel = 'warning';
+startBtn.addEventListener('click', startWebcam);
+
+async function initialize() {
+  if (!window.ort?.InferenceSession || !navigator.gpu) {
+    setStatus('Ошибка: Браузер не поддерживает WebGPU. Используйте Chrome/Edge.', 'error');
+    return;
+  }
+
+  try {
+    ort.env.logLevel = 'error';
     ort.env.webgpu.powerPreference = 'high-performance';
-    setStatus(`GPU найден. Загружаю ONNX-модель ${INPUT_SIZE}×${INPUT_SIZE} через WebGPU…`);
 
     session = await ort.InferenceSession.create(MODEL_PATH, {
       executionProviders: ['webgpu'],
       graphOptimizationLevel: 'all'
     });
 
-    // Tensor создаётся после загрузки ORT и переиспользуется между вызовами session.run().
     inputTensor = new ort.Tensor('float32', inputData, [1, 3, INPUT_SIZE, INPUT_SIZE]);
-    backendEl.textContent = 'webgpu (запрошен)';
-    console.log('Inputs:', session.inputNames, 'Outputs:', session.outputNames);
-    startButton.disabled = false;
-    setStatus(`Модель загружена. Вход: ${session.inputNames.join(', ')}. Можно запускать камеру.`, 'ok');
+    
+    startBtn.disabled = false;
+    setStatus('Модель загружена. Нажмите "Запустить камеру".', 'ok');
   } catch (error) {
     setStatus(`Ошибка инициализации: ${error.message}`, 'error');
     console.error(error);
+    startBtn.disabled = false; // Разблокируем кнопку при ошибке
   }
 }
-
-startButton.addEventListener('click', async () => {
-  startButton.disabled = true;
-  try {
-    if (!session) throw new Error('Сессия модели не создана.');
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        width: { ideal: 640 },
-        height: { ideal: 480 },
-        frameRate: { ideal: 30, max: 30 },
-        facingMode: 'user'
-      }
-    });
-    video.srcObject = stream;
-    await video.play();
-
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    running = true;
-    frameCounter = 0;
-    fpsTimestamp = performance.now();
-    lastInferenceStart = 0;
-    setStatus('Камера запущена. Выполняю инференс…', 'ok');
-    requestAnimationFrame(processFrame);
-  } catch (error) {
-    setStatus(`Не удалось запустить камеру: ${error.message}`, 'error');
-    startButton.disabled = false;
-  }
-});
 
 window.addEventListener('beforeunload', () => {
   running = false;
