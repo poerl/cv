@@ -3,31 +3,37 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>YOLOv8 Pose — Multi-Pose Detector</title>
+  <title>YOLOv8 Pose — WebGPU Multi-Pose</title>
   <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
-
+  
+  <!-- ПРЕДЗАГРУЗКА ВИДЕО для мгновенного запуска -->
   <link rel="preload" href="salute.mp4" as="video" type="video/mp4">
   <link rel="preload" href="gangnam.mp4" as="video" type="video/mp4">
   <link rel="preload" href="custom.mp4" as="video" type="video/mp4">
 
   <style>
     :root { color-scheme: dark; font-family: system-ui, Arial, sans-serif; }
-    body { margin: 0; padding: 24px; background: #171717; color: #f5f5f5; display: flex; flex-direction: column; align-items: center; }
-    main { width: 100%; max-width: 800px; text-align: center; }
-    h1 { margin: 0 0 18px; font-size: 22px; }
+    body { margin: 0; padding: 24px; background: #171717; color: #f5f5f5; }
+    main { max-width: 900px; margin: auto; }
+    h1 { margin: 0 0 18px; }
     
-    .controls { margin-bottom: 16px; }
-    button {
-      border: 0; border-radius: 7px; padding: 12px 24px; background: #3478f6; color: white;
-      cursor: pointer; font-size: 16px; font-weight: 600; transition: background 0.2s;
-    }
-    button:hover { background: #2563eb; }
-    button:disabled { opacity: .5; cursor: wait; }
+    #status { padding: 14px 16px; margin: 16px 0; border-radius: 8px; background: #292929; line-height: 1.45; }
+    #status.error { color: #ff7777; }
+    #status.ok { color: #9ce6a5; }
     
-    .stage { position: relative; width: 100%; background: #080808; border: 1px solid #444; border-radius: 10px; overflow: hidden; }
+    .stage { position: relative; width: 100%; max-width: 800px; background: #080808; border: 1px solid #444; border-radius: 10px; overflow: hidden; }
     video { display: none; }
     canvas { display: block; width: 100%; height: auto; }
     
+    .stats { margin-top: 12px; color: #c9c9c9; font-size: 14px; display: flex; flex-wrap: wrap; gap: 10px 18px; }
+    
+    button { border: 0; border-radius: 7px; padding: 10px 15px; background: #3478f6; color: white; cursor: pointer; font-size: 15px; }
+    button:hover { background: #2563eb; }
+    button:disabled { opacity: .5; cursor: wait; }
+    
+    .note { color: #aaa; font-size: 13px; line-height: 1.5; margin-top: 16px; }
+
+    /* Стили для всплывающего окна с видео */
     #popupWindow {
       display: none;
       position: fixed;
@@ -63,28 +69,35 @@
       display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
       background: rgba(0, 0, 0, 0.75); z-index: 9998; backdrop-filter: blur(4px);
     }
-    #status { margin-top: 16px; color: #aaa; font-size: 14px; }
-    #status.error { color: #ff7777; }
-    #status.ok { color: #9ce6a5; }
   </style>
 </head>
 <body>
-
 <main>
-  <h1>YOLOv8 Pose: Multi-Pose Detector</h1>
-  <div class="controls">
-    <button id="startBtn" disabled>📷 Запустить камеру</button>
-  </div>
-
-  <div class="stage">
+  <h1>🎯 Pose Estimation — WebGPU</h1>
+  <div id="status">Подготовка ONNX Runtime WebGPU…</div>
+  <button id="startButton" disabled>Запустить камеру</button>
+  
+  <div class="stage" style="margin-top:16px">
     <video id="video" autoplay playsinline muted></video>
     <canvas id="canvas" width="640" height="480"></canvas>
   </div>
-  <div id="status">Инициализация WebGPU и загрузка модели…</div>
+  
+  <div class="stats">
+    <span>FPS: <b id="fps">0</b></span>
+    <span>Подготовка: <b id="preprocessTime">—</b> мс</span>
+    <span>Модель: <b id="inferenceTime">—</b> мс</span>
+    <span>Постобработка: <b id="postTime">—</b> мс</span>
+    <span>Вход: <b id="inputSizeLabel">320×320</b></span>
+  </div>
+
+  <div class="note">
+    Требуется localhost или HTTPS. CPU-провайдер отключён. WebGPU не гарантирует выполнение каждого оператора на GPU.
+ .
+</div>
 </main>
 
+<!-- Всплывающее окно с видео -->
 <div id="backdrop"></div>
-
 <div id="popupWindow">
   <div class="popup-header">
     <span id="popupTitle">ПОЗА ОБНАРУЖЕНА!</span>
@@ -96,8 +109,10 @@
 <script>
 'use strict';
 
-const MODEL_PATH = './yolov8n-pose.onnx';
+const MODEL_PATH = './yolov8n-pose.onnx'; // Можно заменить на './yolov8n-pose-fp16.onnx' для ускорения
 const INPUT_SIZE = 320;
+const TARGET_FPS = 30;
+const FRAME_INTERVAL = 1000 / TARGET_FPS;
 const CONFIDENCE_THRESHOLD = 0.50;
 const KEYPOINT_THRESHOLD = 0.50;
 const NMS_IOU_THRESHOLD = 0.45;
@@ -108,7 +123,11 @@ const video = document.getElementById('video');
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d', { alpha: false });
 const statusEl = document.getElementById('status');
-const startBtn = document.getElementById('startBtn');
+const startButton = document.getElementById('startButton');
+const fpsEl = document.getElementById('fps');
+const preprocessTimeEl = document.getElementById('preprocessTime');
+const inferenceTimeEl = document.getElementById('inferenceTime');
+const postTimeEl = document.getElementById('postTime');
 
 const popupWindow = document.getElementById('popupWindow');
 const popupVideo = document.getElementById('popupVideo');
@@ -123,11 +142,16 @@ const inputCtx = inputCanvas.getContext('2d', { willReadFrequently: true, alpha:
 
 const inputData = new Float32Array(3 * PLANE_SIZE);
 let inputTensor = null;
+
 let session = null;
 let stream = null;
 let running = false;
+let frameCounter = 0;
+let fpsTimestamp = performance.now();
+let lastInferenceStart = 0;
 let frameScale = 1;
-let padX = 0, padY = 0;
+let padX = 0;
+let padY = 0;
 let popupActive = false;
 
 const SKELETON = [
@@ -138,21 +162,9 @@ const SKELETON = [
 ];
 
 const POSE_CONFIG = {
-  salute: { 
-    title: 'ОТДАЁШЬ ЧЕСТЬ!', 
-    video: 'salute.mp4', 
-    color: '#ffd700'
-  },
-  gangnam: { 
-    title: 'GANGNAM STYLE!', 
-    video: 'gangnam.mp4', 
-    color: '#ff3366'
-  },
-  custom: { 
-    title: 'ОТДАЁШЬ ЧЕСТЬ!', 
-    video: 'custom.mp4', 
-    color: '#ffd700'
-  }
+  salute: { title: '🫡 ОТДАЁШЬ ЧЕСТЬ!', video: 'salute.mp4', color: '#ffd700' },
+  gangnam: { title: '🕺 GANGNAM STYLE!', video: 'gangnam.mp4', color: '#ff3366' },
+  custom: { title: '🫡 ОТДАЁШЬ ЧЕСТЬ!', video: 'custom.mp4', color: '#ffd700' }
 };
 
 function setStatus(message, kind = '') {
@@ -160,6 +172,7 @@ function setStatus(message, kind = '') {
   statusEl.className = kind;
 }
 
+// --- ЛОГИКА РАСПОЗНАВАНИЯ ПОЗ ---
 function detectPose(kps) {
   const nose = kps[0];
   const lEar = kps[3], rEar = kps[4];
@@ -177,7 +190,7 @@ function detectPose(kps) {
   const leftSalute = 
       lWrist.score > minScore &&
       lEar.score > minScore &&
-      lWrist.y < lShldr.y - 20 &&        // КЛЮЧЕВОЕ: Запястье ЗНАЧИТЕЛЬНО ВЫШЕ плеча (не на груди!)
+      lWrist.y < lShldr.y - 20 &&        // Запястье ЗНАЧИТЕЛЬНО ВЫШЕ плеча
       lWrist.y > lEar.y - 10 &&          // Не выше уха на 10px
       lWrist.y < lEar.y + 10 &&          // Не ниже уха на 10px
       lWrist.x > lEar.x &&               // Правее левого уха
@@ -198,17 +211,18 @@ function detectPose(kps) {
     if (wristsClose && atHipLevel) return 'gangnam';
   }
 
-  // 3. CUSTOM: ПРАВОЕ запястье на уровне ключиц, ЛЕВОЕ выше глаз
   // 3. CUSTOM (ЗЕРКАЛЬНАЯ): ЛЕВОЕ запястье на уровне ключиц, ПРАВОЕ выше глаз
-const leftAtCollarbone = lWrist.score > minScore && 
-                         Math.abs(lWrist.y - lShldr.y) < 40 &&  // Левое запястье на уровне левого плеча
-                         lWrist.x > lShldr.x - 50 &&            // Не слишком далеко влево
-                         lWrist.x < lShldr.x + 50;              // Не слишком далеко вправо
+  const leftAtCollarbone = lWrist.score > minScore && 
+                           Math.abs(lWrist.y - lShldr.y) < 40 &&  // Левое запястье на уровне левого плеча
+                           lWrist.x > lShldr.x - 50 &&            // Не слишком далеко влево
+                           lWrist.x < lShldr.x + 50;              // Не слишком далеко вправо
 
-const rightAboveEyes = rWrist.score > minScore && 
-                       rWrist.y < nose.y;                       // Правое запястье выше носа
+  const rightAboveEyes = rWrist.score > minScore && 
+                         rWrist.y < nose.y;                       // Правое запястье выше носа
 
-if (leftAtCollarbone && rightAboveEyes) return 'custom';
+  if (leftAtCollarbone && rightAboveEyes) return 'custom';
+
+  return null;
 }
 
 function letterboxFrame() {
@@ -296,9 +310,10 @@ function drawDetections(detections) {
       detectedPoseType = poseType;
     }
 
+    // Отрисовка скелета (цвет меняется, если поза распознана)
     ctx.lineWidth = Math.max(2, canvas.width / 320);
-    ctx.strokeStyle = detectedPoseType ? POSE_CONFIG[detectedPoseType].color : '#00ff88';
-    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = detectedPoseType ? POSE_CONFIG[detectedPoseType].color : '#35e0a1';
+    ctx.fillStyle = '#ff4b5c';
     const radius = Math.max(3, canvas.width / 180);
 
     for (const [a, b] of SKELETON) {
@@ -327,6 +342,7 @@ function drawDetections(detections) {
     }
   }
 
+  // Управление всплывающим окном
   if (detectedPoseType && !popupActive) {
     popupActive = true;
     const config = POSE_CONFIG[detectedPoseType];
@@ -346,23 +362,55 @@ function drawDetections(detections) {
 async function processFrame() {
   if (!running) return;
 
+  const now = performance.now();
+  if (now - lastInferenceStart < FRAME_INTERVAL) {
+    requestAnimationFrame(processFrame);
+    return;
+  }
+  lastInferenceStart = now;
+
   try {
+    const preprocessStart = performance.now();
     const tensor = letterboxFrame();
     if (!tensor) {
       requestAnimationFrame(processFrame);
       return;
     }
+    const preprocessMs = performance.now() - preprocessStart;
 
+    const inferenceStart = performance.now();
     const results = await session.run({ [session.inputNames[0]]: tensor });
+    const inferenceMs = performance.now() - inferenceStart;
+
+    const postStart = performance.now();
     const detections = decodePose(results[session.outputNames[0]]);
     drawDetections(detections);
+    const postMs = performance.now() - postStart;
+
+    // Обновление метрик на экране
+    preprocessTimeEl.textContent = preprocessMs.toFixed(1);
+    inferenceTimeEl.textContent = inferenceMs.toFixed(1);
+    postTimeEl.textContent = postMs.toFixed(1);
+
+    frameCounter++;
+    const fpsNow = performance.now();
+    if (fpsNow - fpsTimestamp >= 1000) {
+      fpsEl.textContent = String(Math.round(frameCounter * 1000 / (fpsNow - fpsTimestamp)));
+      frameCounter = 0;
+      fpsTimestamp = fpsNow;
+    }
   } catch (error) {
-    console.error("Ошибка кадра:", error);
+    running = false;
+    setStatus(`Ошибка обработки: ${error.message}`, 'error');
+    console.error(error);
+    startButton.disabled = false;
+    return;
   }
 
   if (running) requestAnimationFrame(processFrame);
 }
 
+// Закрытие всплывающего окна
 closePopupBtn.addEventListener('click', () => {
   popupWindow.style.display = 'none';
   backdrop.style.display = 'none';
@@ -371,40 +419,51 @@ closePopupBtn.addEventListener('click', () => {
   popupActive = false;
 });
 
-async function startWebcam() {
-  startBtn.disabled = true;
+startButton.addEventListener('click', async () => {
+  startButton.disabled = true;
   try {
+    if (!session) throw new Error('Сессия модели не создана.');
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
+      audio: false,
+      video: {
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 30, max: 30 },
+        facingMode: 'user'
+      }
     });
     video.srcObject = stream;
-    
-    await new Promise(resolve => { video.onloadedmetadata = resolve; });
     await video.play();
 
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
-    
     running = true;
-    setStatus('Камера активна!', 'ok');
+    frameCounter = 0;
+    fpsTimestamp = performance.now();
+    lastInferenceStart = 0;
+    setStatus('Камера запущена. Покажи одну из 3-х целевых поз!', 'ok');
     requestAnimationFrame(processFrame);
   } catch (error) {
-    setStatus(`Ошибка камеры: ${error.message}`, 'error');
-    startBtn.disabled = false;
+    setStatus(`Не удалось запустить камеру: ${error.message}`, 'error');
+    startButton.disabled = false;
   }
-}
-
-startBtn.addEventListener('click', startWebcam);
+});
 
 async function initialize() {
-  if (!window.ort?.InferenceSession || !navigator.gpu) {
-    setStatus('Ошибка: Браузер не поддерживает WebGPU. Используйте Chrome/Edge.', 'error');
-    return;
-  }
-
   try {
-    ort.env.logLevel = 'error';
+    if (!window.ort?.InferenceSession) {
+      throw new Error('ONNX Runtime WebGPU не загрузился. Проверьте подключение к CDN.');
+    }
+    if (!navigator.gpu) {
+      throw new Error('Этот браузер не предоставляет WebGPU. Используйте актуальный Chrome или Edge.');
+    }
+
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) throw new Error('WebGPU не смог получить GPU-адаптер. Проверьте браузер и драйвер.');
+
+    ort.env.logLevel = 'warning';
     ort.env.webgpu.powerPreference = 'high-performance';
+    setStatus(`GPU найден. Загружаю ONNX-модель ${INPUT_SIZE}×${INPUT_SIZE} через WebGPU…`);
 
     session = await ort.InferenceSession.create(MODEL_PATH, {
       executionProviders: ['webgpu'],
@@ -412,13 +471,14 @@ async function initialize() {
     });
 
     inputTensor = new ort.Tensor('float32', inputData, [1, 3, INPUT_SIZE, INPUT_SIZE]);
+    console.log('Inputs:', session.inputNames, 'Outputs:', session.outputNames);
     
-    startBtn.disabled = false;
-    setStatus('Модель загружена. Нажмите "Запустить камеру".', 'ok');
+    startButton.disabled = false;
+    setStatus(`Модель загружена. Вход: ${session.inputNames.join(', ')}. Можно запускать камеру.`, 'ok');
   } catch (error) {
     setStatus(`Ошибка инициализации: ${error.message}`, 'error');
     console.error(error);
-    startBtn.disabled = false; // Разблокируем кнопку при ошибке
+    startButton.disabled = false; // Разблокируем кнопку при ошибке
   }
 }
 
