@@ -8,7 +8,6 @@
   
   <link rel="preload" href="salute.mp4" as="video" type="video/mp4">
   <link rel="preload" href="gangnam.mp4" as="video" type="video/mp4">
-  <link rel="preload" href="custom.mp4" as="video" type="video/mp4">
 
   <style>
     :root { color-scheme: dark; font-family: system-ui, Arial, sans-serif; }
@@ -258,7 +257,14 @@ function decodePose(outputTensor) {
       const base = 5 + k * 3;
       keypoints[k] = { x: at(base, n), y: at(base + 1, n), score: at(base + 2, n) };
     }
-    candidates.push({ score, keypoints });
+    candidates.push({
+      score,
+      x1: at(0, n) - at(2, n) / 2,
+      y1: at(1, n) - at(3, n) / 2,
+      x2: at(0, n) + at(2, n) / 2,
+      y2: at(1, n) + at(3, n) / 2,
+      keypoints
+    });
   }
 
   candidates.sort((a, b) => b.score - a.score);
@@ -415,7 +421,7 @@ startButton.addEventListener('click', async () => {
     frameCounter = 0;
     fpsTimestamp = performance.now();
     lastInferenceStart = 0;
-    setStatus('Камера запущена. Покажи одну из 3-х целевых поз!', 'ok');
+    setStatus('Камера запущена.', 'ok');
     requestAnimationFrame(processFrame);
   } catch (error) {
     setStatus(`Не удалось запустить камеру: ${error.message}`, 'error');
