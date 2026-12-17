@@ -6,7 +6,6 @@
   <title>YOLOv8 Pose — WebGPU Multi-Pose</title>
   <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
   
-  <!-- ПРЕДЗАГРУЗКА ВИДЕО для мгновенного запуска -->
   <link rel="preload" href="salute.mp4" as="video" type="video/mp4">
   <link rel="preload" href="gangnam.mp4" as="video" type="video/mp4">
   <link rel="preload" href="custom.mp4" as="video" type="video/mp4">
@@ -33,7 +32,6 @@
     
     .note { color: #aaa; font-size: 13px; line-height: 1.5; margin-top: 16px; }
 
-    /* Стили для всплывающего окна с видео */
     #popupWindow {
       display: none;
       position: fixed;
@@ -73,7 +71,7 @@
 </head>
 <body>
 <main>
-  <h1>🎯 Pose Estimation — WebGPU</h1>
+  <h1>Pose Estimation — WebGPU</h1>
   <div id="status">Подготовка ONNX Runtime WebGPU…</div>
   <button id="startButton" disabled>Запустить камеру</button>
   
@@ -91,7 +89,6 @@
   </div>
 </main>
 
-<!-- Всплывающее окно с видео -->
 <div id="backdrop"></div>
 <div id="popupWindow">
   <div class="popup-header">
@@ -104,7 +101,7 @@
 <script>
 'use strict';
 
-const MODEL_PATH = './yolov8n-pose.onnx'; // Можно заменить на './yolov8n-pose-fp16.onnx' для ускорения
+const MODEL_PATH = './yolov8n-pose.onnx';
 const INPUT_SIZE = 320;
 const TARGET_FPS = 30;
 const FRAME_INTERVAL = 1000 / TARGET_FPS;
@@ -157,9 +154,8 @@ const SKELETON = [
 ];
 
 const POSE_CONFIG = {
-  salute: { title: '🫡 ОТДАЁШЬ ЧЕСТЬ!', video: 'salute.mp4', color: '#ffd700' },
-  gangnam: { title: '🕺 GANGNAM STYLE!', video: 'gangnam.mp4', color: '#ff3366' },
-  custom: { title: '🫡 ОТДАЁШЬ ЧЕСТЬ!', video: 'custom.mp4', color: '#ffd700' }
+  salute: { title: 'ОТДАЁШЬ ЧЕСТЬ!', video: 'salute.mp4', color: '#ffd700' },
+  gangnam: { title: 'GANGNAM STYLE!', video: 'gangnam.mp4', color: '#ff3366' }
 };
 
 function setStatus(message, kind = '') {
@@ -167,7 +163,6 @@ function setStatus(message, kind = '') {
   statusEl.className = kind;
 }
 
-// --- ЛОГИКА РАСПОЗНАВАНИЯ ПОЗ ---
 function detectPose(kps) {
   const nose = kps[0];
   const lEar = kps[3], rEar = kps[4];
@@ -181,19 +176,17 @@ function detectPose(kps) {
   if (nose.score < minScore) return null;
   if (lShldr.score < minScore || rShldr.score < minScore) return null;
 
-  // 1. ЧЕСТЬ: Левое запястье ВЫШЕ плеча, на уровне левого уха по Y ±10px, правее уха на 0-50px
   const leftSalute = 
       lWrist.score > minScore &&
       lEar.score > minScore &&
-      lWrist.y < lShldr.y - 20 &&        // Запястье ЗНАЧИТЕЛЬНО ВЫШЕ плеча
-      lWrist.y > lEar.y - 10 &&          // Не выше уха на 10px
-      lWrist.y < lEar.y + 10 &&          // Не ниже уха на 10px
-      lWrist.x > lEar.x &&               // Правее левого уха
-      lWrist.x < lEar.x + 50;            // Но не более чем на 50px
+      lWrist.y < lShldr.y - 20 &&
+      lWrist.y > lEar.y - 10 &&
+      lWrist.y < lEar.y + 10 &&
+      lWrist.x > lEar.x &&
+      lWrist.x < lEar.x + 50;
   
   if (leftSalute) return 'salute';
 
-  // 2. GANGNAM STYLE: Оба запястья близко друг к другу по X и на уровне бёдер
   const bothWristsVisible = lWrist.score > minScore && rWrist.score > minScore;
   const bothElbowsVisible = lElbow.score > minScore && rElbow.score > minScore;
   
@@ -205,17 +198,6 @@ function detectPose(kps) {
     
     if (wristsClose && atHipLevel) return 'gangnam';
   }
-
-  // 3. CUSTOM (ЗЕРКАЛЬНАЯ): ЛЕВОЕ запястье на уровне ключиц, ПРАВОЕ выше глаз
-  const leftAtCollarbone = lWrist.score > minScore && 
-                           Math.abs(lWrist.y - lShldr.y) < 40 &&  // Левое запястье на уровне левого плеча
-                           lWrist.x > lShldr.x - 50 &&            // Не слишком далеко влево
-                           lWrist.x < lShldr.x + 50;              // Не слишком далеко вправо
-
-  const rightAboveEyes = rWrist.score > minScore && 
-                         rWrist.y < nose.y;                       // Правое запястье выше носа
-
-  if (leftAtCollarbone && rightAboveEyes) return 'custom';
 
   return null;
 }
@@ -305,7 +287,6 @@ function drawDetections(detections) {
       detectedPoseType = poseType;
     }
 
-    // Отрисовка скелета (цвет меняется, если поза распознана)
     ctx.lineWidth = Math.max(2, canvas.width / 320);
     ctx.strokeStyle = detectedPoseType ? POSE_CONFIG[detectedPoseType].color : '#35e0a1';
     ctx.fillStyle = '#ff4b5c';
@@ -337,7 +318,6 @@ function drawDetections(detections) {
     }
   }
 
-  // Управление всплывающим окном
   if (detectedPoseType && !popupActive) {
     popupActive = true;
     const config = POSE_CONFIG[detectedPoseType];
@@ -405,7 +385,6 @@ async function processFrame() {
   if (running) requestAnimationFrame(processFrame);
 }
 
-// Закрытие всплывающего окна
 closePopupBtn.addEventListener('click', () => {
   popupWindow.style.display = 'none';
   backdrop.style.display = 'none';
