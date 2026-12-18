@@ -417,6 +417,7 @@ startButton.addEventListener('click', async () => {
 
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
+    canvas.style.transform = 'scaleX(-1)';
     running = true;
     frameCounter = 0;
     fpsTimestamp = performance.now();
